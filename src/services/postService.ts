@@ -332,6 +332,7 @@ export class PostService {
                     this.getUserOwnPostsCached(userId, limit * bufferMultiplier), // User's own posts
                     this.getFriendsPostsCached(friendIds, limit * bufferMultiplier),
                     this.getBoostedPostsCached(
+                        userId,
                         userLocation,
                         Math.min(page * 3, 10),
                         seenBoosts
@@ -516,30 +517,23 @@ export class PostService {
             .map(post => ({ ...post, feed_type: "boosted" }))
             .sort((a, b) => getBoostTime(b) - getBoostTime(a));
 
-        // If the viewer is connected to the post (own / friends /
-        // friend-liked), keep the organic copy — boosts extend reach to
-        // non-connections rather than re-tagging content the viewer knows.
-        // The public lane is filler: for boosted posts it must yield to the
-        // paid copy (and be dropped to avoid duplicate cards).
-        const connectionPool = [
+        // The boosted copy wins for EVERY viewer — including the post owner
+        // (the advertiser sees their live paid placement in their own feed,
+        // like a "Sponsored" self-view). Organic duplicates of boosted posts
+        // are dropped from all lanes so the post renders exactly once.
+        const boostedIds = new Set(sortedBoosted.map(post => post.id));
+        const uniqueBoosted = sortedBoosted;
+
+        // Organic pool: connections + public filler, minus boosted posts
+        const organicPool = [
             ...taggedUserPosts,
             ...taggedFriendsPosts,
             ...taggedFriendLikedPosts,
-        ];
-        const connectionIds = new Set(connectionPool.map(post => post.id));
-        const uniqueBoosted = sortedBoosted.filter(
-            post => !connectionIds.has(post.id)
-        );
-        const boostedIds = new Set(uniqueBoosted.map(post => post.id));
-        const publicWithoutBoosted = taggedPublicPosts.filter(
-            post => !boostedIds.has(post.id)
-        );
+            ...taggedPublicPosts,
+        ].filter(post => !boostedIds.has(post.id));
 
-        // Organic pool ordered newest first
-        const uniqueOrganic = [
-            ...connectionPool,
-            ...publicWithoutBoosted,
-        ].filter(
+        // Ordered newest first
+        const uniqueOrganic = organicPool.filter(
             (post, index, self) => self.findIndex(p => p.id === post.id) === index
         );
         const sortedOrganic = uniqueOrganic.sort((a, b) => {
@@ -589,6 +583,7 @@ export class PostService {
      */
     private static getBoostedPostsCached = asyncHandler(
         async (
+            userId: string,
             userLocation: { city: string | null; country: string | null },
             targetCount: number,
             seenBoosts: string[]
@@ -636,8 +631,11 @@ export class PostService {
                     (post, index, self) =>
                         // Remove duplicates by ID
                         self.findIndex(p => p.id === post.id) === index &&
-                        // // Remove posts user has already seen
-                        !seenBoosts.includes(post.id)
+                        // Remove posts user has already seen — EXCEPT the
+                        // viewer's own posts: the advertiser should always
+                        // see their live boost in their own feed
+                        (!seenBoosts.includes(post.id) ||
+                            post.user_id === userId)
                 )
                 .slice(0, Math.ceil(targetCount * 1.5)); // Get extra for rotation
             console.log(uniqueBoosts, "uniqueBoosts");
@@ -1071,6 +1069,9 @@ export class PostService {
         const boostedPosts = posts.filter(post => post.feed_type === "boosted");
 
         for (const post of boostedPosts) {
+            // Never dedup the viewer's own posts — the advertiser should
+            // always see their live boost in their own feed
+            if (post.user_id === userId) continue;
             await redisService.addSeenBoost(userId, post.id);
         }
     };
