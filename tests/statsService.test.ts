@@ -2,7 +2,7 @@ import { StatsService } from '../src/services/statsService';
 import { supabase } from '../src/config/supabase';
 
 // Mock supabase
-jest.mock('../config/supabase', () => ({
+jest.mock('../src/config/supabase', () => ({
   supabase: {
     from: jest.fn()
   }

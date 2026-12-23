@@ -4,6 +4,9 @@ import { supabaseAdmin } from "../../config/supabase";
 import { logger } from "../../utils/logger";
 import { BehaviorContextBuilder } from "./behaviorContext.builder";
 import { BehaviorDecisionEngine } from "./behaviorDecision.engine";
+import { AiBehaviorService } from "./aiBehavior.service";
+import { AiPresenceService } from "./aiPresenceService";
+import { EnhancedMessageService } from "../enhancedMessageService";
 import { BehaviorScheduler } from "./behaviorScheduler.service";
 
 export class BehaviorPlannerService {
@@ -15,6 +18,13 @@ export class BehaviorPlannerService {
       } catch (err: any) {
         logger.error(`Error in FRIENDSHIP_ACCEPTED listener: ${err.message}`);
       }
+    });
+
+    domainEvents.on("MESSAGE_SENT", ({ chatId, senderId }) => {
+      EnhancedMessageService.hookAdvanceRelationship(chatId, senderId).catch((err: any) => logger.error(`Relationship update failed: ${err.message}`));
+    });
+    domainEvents.on("POST_INTERACTION", ({ userId, authorId }) => {
+      if (AiPresenceService.isAiUser(authorId) && !AiPresenceService.isAiUser(userId)) void AiBehaviorService.handleHumanInteraction(userId, authorId);
     });
 
     domainEvents.on("POST_CREATED", async (payload) => {
@@ -162,7 +172,7 @@ export class BehaviorPlannerService {
       // 3. Fetch all AI personas
       const { data: allPersonas, error: personasError } = await supabaseAdmin!
         .from("persona_identities")
-        .select("id, user_id, username, personality_json");
+        .select("id, user_id, username, personality_json, timezone");
 
       if (personasError || !allPersonas || allPersonas.length === 0) {
         logger.warn(`BehaviorPlanner: No AI personas found or error fetching personas: ${personasError?.message}`);
@@ -172,12 +182,13 @@ export class BehaviorPlannerService {
       // Shuffle and pick a small random subset (e.g., 8 to 12 personas) to evaluate the post immediately.
       // This prevents a "swarm" of instant likes/comments from all 100 personas at once.
       // The rest of the personas will discover and interact with the post organically during their normal BROWSE/hourly runs.
-      const shuffled = [...allPersonas].sort(() => Math.random() - 0.5);
+      // Only those awake: a sleeping persona would do nothing. (Views come from every bot, see sm_bot_visits.)
+      const { EtiquetteService } = require("./etiquette.service");
+      const shuffled = allPersonas.filter((p) => EtiquetteService.isAwake(p.timezone)).sort(() => Math.random() - 0.5);
       const immediateCount = Math.floor(Math.random() * 5) + 8; // 8 to 12 personas
       const personas = shuffled.slice(0, immediateCount);
 
       // 4. Let the engine decide on comments/likes for the subset of personas in parallel
-      const { EtiquetteService } = require("./etiquette.service");
       let naturalFriendRequestScheduled = false;
 
       await Promise.all(personas.map(async (p) => {

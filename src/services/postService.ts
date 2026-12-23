@@ -42,17 +42,6 @@ export class PostService {
                 throw new AppError(error.message, 400);
             }
 
-            // Emit new post socket event
-            try {
-                const { getIO } = require("../socketio");
-                const io = getIO();
-                if (io) {
-                    io.emit("post:new", data);
-                }
-            } catch (err) {
-                // Ignore if socket.io is not active (e.g. running migrations or scripts)
-            }
-
             // Trigger human post engagement check via domain event
             try {
                 const { domainEvents } = require("../events/domainEvents");
@@ -638,8 +627,6 @@ export class PostService {
                             post.user_id === userId)
                 )
                 .slice(0, Math.ceil(targetCount * 1.5)); // Get extra for rotation
-            console.log(uniqueBoosts, "uniqueBoosts");
-            console.log(seenBoosts, "uniqueBoosts");
 
             return uniqueBoosts;
         },
@@ -744,8 +731,6 @@ export class PostService {
                     .order("created_at", { ascending: false }) // Recent likes first
                     .limit(targetCount * 3); // Get extra for filtering
 
-                console.log(reactionData, "reactionData");
-
                 if (error) {
                     logger.warn("Failed to fetch friend reactions:", error);
                     return [];
@@ -783,7 +768,6 @@ export class PostService {
                 }
 
                 const { data: postsData, error: postsError } = await postsQuery;
-                console.log(postsData, "postsData react frined");
 
                 if (postsError) {
                     logger.warn("Failed to fetch friend-liked posts:", postsError);
@@ -801,8 +785,6 @@ export class PostService {
                 });
 
                 friendLikedPosts = sortedPosts;
-
-                console.log(friendLikedPosts, "friendLikedPosts");
 
                 // Cache for 5 minutes (shorter TTL since likes change frequently)
                 await redisService.set(cacheKey, friendLikedPosts, 300);
@@ -1141,14 +1123,6 @@ export class PostService {
                 limit
             );
 
-            console.log("Feed data lengths:", {
-                user: feedData.userPosts.length,
-                friends: feedData.friendsPosts.length,
-                boosted: feedData.boostedPosts.length,
-                friendLiked: feedData.friendLikedPosts.length,
-                public: feedData.publicPosts.length,
-            });
-
             // 7. Generate mixed feed directly (simpler approach)
             const mixedFeed = this.simpleFeedMix({
                 userPosts: feedData.userPosts,
@@ -1159,11 +1133,6 @@ export class PostService {
                 page,
                 limit,
             });
-
-            console.log(
-                "Direct mixed feed:",
-                mixedFeed.map(p => ({ id: p.id, feed_type: p.feed_type }))
-            );
 
             // 8. Track seen boosted posts
             await this.trackSeenBoosts(userId, mixedFeed);
@@ -1563,7 +1532,6 @@ export class PostService {
             const expiresAt = new Date(
                 now.getTime() + boostData.days * 24 * 60 * 60 * 1000
             );
-            console.log(boostData, "boostData");
 
             const { data, error } = await supabaseAdmin!
                 .from("post_boosts")
@@ -1636,8 +1604,6 @@ export class PostService {
                 .from("post_boosts")
                 .update({ status })
                 .eq("id", boostId);
-
-            console.log(error, "error update boost");
 
             if (error) throw new AppError(error.message, 400);
         },

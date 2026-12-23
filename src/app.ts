@@ -1,238 +1,129 @@
-import express, { Application, Request, Response } from "express";
-import cors from "cors";
-import helmet from "helmet";
-import morgan from "morgan";
+import "dotenv/config";
 import compression from "compression";
+import cors from "cors";
+import express, { Application, Request, Response } from "express";
+import helmet from "helmet";
 import http from "http";
-import { config } from "dotenv";
+import { corsOrigins } from "./config/origins";
+import { setupHousekeepingJob } from "./jobs/housekeepingJob";
+import { requireAdmin } from "./middlewares/adminAuth";
+import { authenticate } from "./middlewares/authenticate";
 import { errorHandler } from "./middlewares/errorHandler";
-import { logger, morganStream } from "./utils/logger";
-import { initializeSocketIO } from "./socketio";
+import { redisService } from "./services/redis.service";
+import v2 from "./v2";
+import { db, errorResponder, hit, HttpError, limit } from "./v2/core";
+import { startRealtime } from "./v2/realtime";
+import { stripeWebhook } from "./v2/routes/billing";
 
 import authRoutes from "./routes/authRoutes";
-import profileRoutes from "./routes/profileRoutes";
-import profilePictureRoutes from "./routes/profilePictureRoutes";
-import searchRoutes from "./routes/searchRoutes";
-import userRoutes from "./routes/userRoutes";
-import postRoutes from "./routes/postRoutes";
-import commentRoutes from "./routes/commentRoutes";
-import standaloneCommentRoutes from "./routes/standaloneCommentRoutes";
-import friendshipRoutes from "./routes/friendshipRoutes";
-import debugRoutes from "./debug/vercelAuth";
-import privacySettingsRoutes from "./routes/privacySettingsRoutes";
-import messageRoutes from "./routes/messageRoutes";
 import chatRoutes from "./routes/chatRoutes";
-import photoRoutes from "./routes/photoRoutes";
-import notificationRoutes from "./routes/notificationRoutes";
+import commentRoutes from "./routes/commentRoutes";
+import friendshipRoutes from "./routes/friendshipRoutes";
 import marketplaceRoutes from "./routes/marketplaceRoutes";
+import messageRoutes from "./routes/messageRoutes";
+import notificationRoutes from "./routes/notificationRoutes";
+import photoRoutes from "./routes/photoRoutes";
+import postRoutes from "./routes/postRoutes";
+import privacySettingsRoutes from "./routes/privacySettingsRoutes";
+import profilePictureRoutes from "./routes/profilePictureRoutes";
+import profileRoutes from "./routes/profileRoutes";
+import searchRoutes from "./routes/searchRoutes";
+import standaloneCommentRoutes from "./routes/standaloneCommentRoutes";
+import statsRoutes from "./routes/statsRoutes";
 import storyRoutes from "./routes/story.routes";
-import paymentRoutes from "./routes/payment.route";
 import subscriptionRoutes from "./routes/subscription.routes";
 import transactionRoutes from "./routes/transactionRoutes";
-import statsRoutes from "./routes/statsRoutes";
-import { setupMessageRetentionJob } from "./jobs/messageRetentionJob";
-import { setupSubscriptionStatusJob } from "./jobs/subscriptionStatusJob";
-import { setupAiEngagementJob } from "./jobs/aiEngagementJob";
-import { redisService } from "./services/redis.service";
-import { BehaviorPlannerService } from "./services/simulation/behaviorPlanner.service";
-import { AiPresenceService } from "./services/simulation/aiPresenceService";
-import { AiConversationStateService } from "./services/simulation/aiConversationState.service";
+import userRoutes from "./routes/userRoutes";
 
-// Load environment variables
-config();
+redisService.initialize();
 
-// Boot milestone logger — raw console.log with timestamps, immune to the
-// winston info filter, so a hung boot announces its last completed step
-const bootLog = (step: string) =>
-  console.log(`[boot ${new Date().toISOString()}] ${step}`);
-
-// Initialize Redis connection
-try {
-  redisService.initialize();
-  bootLog("redis initialize() returned");
-} catch (error) {
-  logger.error("❌ Failed to initialize Redis service:", error);
-}
-
-// Create Express application
 const app: Application = express();
-const server = http.createServer(app);
+export const server = http.createServer(app);
+const port = Number(process.env.PORT) || 5000;
+const v1 = process.env.API_PREFIX || "/api/v1";
 
-// Use single port for both HTTP and Socket.IO
-const port = process.env.PORT || 5000;
-const apiPrefix = process.env.API_PREFIX || "/api/v1";
+// Exactly one proxy (nginx) sits in front, so req.ip is the visitor and cannot be faked with a header.
+app.set("trust proxy", Number(process.env.TRUST_PROXY ?? 1));
+app.disable("x-powered-by");
+app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" }, contentSecurityPolicy: false }));
+app.use(cors({ origin: corsOrigins, credentials: true, maxAge: 86400 }));
 
-// Initialize Socket.IO on the same server
-initializeSocketIO(server);
-bootLog("socket.io initialized");
+app.get("/health", async (_req, res) => {
+  const { error } = await db.from("subscription_tiers").select("id").limit(1);
+  res.status(error ? 503 : 200).json({ status: error ? "error" : "success" });
+});
 
-const corsOptions = {
-  origin: [
-    "http://localhost:3000",
-    "http://localhost:4200",
-    "https://dambala.ca",
-    "https://admin.dambala.ca",
-  ],
-  methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
-  credentials: true,
-  maxAge: 86400,
+// Stripe signs the raw bytes, so this must run before any body parser. The old address keeps working.
+const webhook = async (req: Request, res: Response) => {
+  try {
+    await stripeWebhook(req.body, String(req.headers["stripe-signature"] || ""));
+    res.json({ received: true });
+  } catch (e: any) {
+    console.error("[stripe]", e.message);
+    // 400 for a bad signature; 500 makes Stripe retry when our side failed.
+    res.status(e.type === "StripeSignatureVerificationError" ? 400 : 500).json({ received: false });
+  }
 };
+app.post([`${v1}/payments/webhook`, "/api/v2/billing/webhook"], express.raw({ type: "application/json", limit: "1mb" }), webhook);
 
-// Apply middlewares
-app.use(cors(corsOptions)); // Enable CORS for all routes
+app.use(express.json({ limit: "256kb" }));
+app.use(compression());
 
-// Apply middlewares
-app.use(
-  helmet({
-    crossOriginResourcePolicy: { policy: "cross-origin" },
-    contentSecurityPolicy: false,
-  })
-);
+app.use("/api/v2", v2);
 
-app.use(`${apiPrefix}/payments`, paymentRoutes);
-app.use(express.json()); // Parse JSON request bodies
-app.use(express.urlencoded({ extended: true })); // Parse URL-encoded request bodies
-app.use(compression()); // gzip REST responses (chat lists, message pages)
-app.use(
-  process.env.NODE_ENV === "production"
-    ? morgan("tiny", { stream: morganStream }) // minimal prod logging
-    : morgan("dev", { stream: morganStream }) // verbose dev logging
-);
-app.use("/debug", debugRoutes);
+/**
+ * v1 only serves the admin panel now. Members use v2.
+ * Everything except signing in requires a staff account, which closes the open and unowned routes v1 had.
+ */
+app.use(`${v1}/auth/register`, (_req, _res, next) => next(new HttpError(410, "Please update the app.")));
+app.use(`${v1}/auth`, limit("v1auth", 60, 900, (r) => r.ip || "?"), (req, _res, next) => {
+  const email = String(req.body?.email || "").toLowerCase().slice(0, 200);
+  if (!email) return next();
+  hit(`login:${email}`, 10, 900).then((ok) => next(ok ? undefined : new HttpError(429, "Too many attempts. Please wait and try again.")), next);
+}, authRoutes);
+app.use(v1, authenticate, requireAdmin);
+app.use(`${v1}/profiles`, profileRoutes);
+app.use(`${v1}/profile-pictures`, profilePictureRoutes);
+app.use(`${v1}/search`, searchRoutes);
+app.use(`${v1}/users`, userRoutes);
+app.use(`${v1}/posts`, postRoutes);
+app.use(`${v1}/posts`, commentRoutes);
+app.use(`${v1}/comments`, standaloneCommentRoutes);
+app.use(`${v1}/friendships`, friendshipRoutes);
+app.use(`${v1}/privacy-settings`, privacySettingsRoutes);
+app.use(`${v1}/messages`, messageRoutes);
+app.use(`${v1}/chats`, chatRoutes);
+app.use(`${v1}/photos`, photoRoutes);
+app.use(`${v1}/notifications`, notificationRoutes);
+app.use(`${v1}/marketplace`, marketplaceRoutes);
+app.use(`${v1}/stories`, storyRoutes);
+app.use(`${v1}/subscriptions`, subscriptionRoutes);
+app.use(`${v1}/transactions`, transactionRoutes);
+app.use(`${v1}/stats`, statsRoutes);
 
-// Health check route
-app.get("/health", async (req: Request, res: Response) => {
-  try {
-    const redisStatus = redisService.isReady();
-    const redisStats = await redisService.getStats();
-
-    res.status(200).json({
-      status: "success",
-      message: "Server is healthy",
-      timestamp: new Date().toISOString(),
-      environment: process.env.NODE_ENV,
-      redis: {
-        connected: redisStatus,
-        stats: redisStats,
-      },
-    });
-  } catch (error) {
-    res.status(500).json({
-      status: "error",
-      message: "Server health check failed",
-      timestamp: new Date().toISOString(),
-      environment: process.env.NODE_ENV,
-      error: error instanceof Error ? error.message : "Unknown error",
-    });
-  }
-});
-
-// Initialize the message retention job when server starts
-setupMessageRetentionJob();
-bootLog("message retention job scheduled");
-
-// Initialize the subscription status job when server starts
-setupSubscriptionStatusJob();
-bootLog("subscription status job scheduled");
-
-// Initialize the AI Engagement job when server starts
-setupAiEngagementJob();
-bootLog("AI engagement job scheduled");
-
-// Initialize the AI Behavior Planner when server starts
-BehaviorPlannerService.init();
-bootLog("behavior planner initialized");
-
-// Initialize the AI Presence Service when server starts
-AiPresenceService.init();
-bootLog("AI presence service initialized");
-
-// API routes
-app.use(`${apiPrefix}/auth`, authRoutes);
-app.use(`${apiPrefix}/profiles`, profileRoutes);
-app.use(`${apiPrefix}/profile-pictures`, profilePictureRoutes);
-app.use(`${apiPrefix}/search`, searchRoutes);
-app.use(`${apiPrefix}/users`, userRoutes);
-app.use(`${apiPrefix}/posts`, postRoutes);
-app.use(`${apiPrefix}/posts`, commentRoutes);
-app.use(`${apiPrefix}/comments`, standaloneCommentRoutes);
-app.use(`${apiPrefix}/friendships`, friendshipRoutes);
-app.use(`${apiPrefix}/privacy-settings`, privacySettingsRoutes);
-app.use(`${apiPrefix}/messages`, messageRoutes);
-app.use(`${apiPrefix}/chats`, chatRoutes);
-app.use(`${apiPrefix}/photos`, photoRoutes);
-app.use(`${apiPrefix}/notifications`, notificationRoutes);
-app.use(`${apiPrefix}/marketplace`, marketplaceRoutes);
-app.use(`${apiPrefix}/stories`, storyRoutes);
-app.use(`${apiPrefix}/subscriptions`, subscriptionRoutes);
-app.use(`${apiPrefix}/transactions`, transactionRoutes);
-app.use(`${apiPrefix}/stats`, statsRoutes);
-
-// Test endpoint for chat availability (to run in the context of the active server process)
-app.post(`${apiPrefix}/test/chat-availability`, async (req: Request, res: Response) => {
-  try {
-    const { chatId, mode, reason } = req.body;
-    if (!chatId) {
-      return res.status(400).json({ error: "chatId is required" });
-    }
-
-    if (mode === "resume") {
-      logger.info(`[Test Endpoint] Resuming chat ${chatId}...`);
-      await AiConversationStateService.setAvailability(chatId, null, null, "AVAILABLE", "DAILY_LIMIT");
-    } else {
-      logger.info(`[Test Endpoint] Pausing chat ${chatId} with reason ${reason || "BUSY"}...`);
-      await AiConversationStateService.setAvailability(
-        chatId,
-        null,
-        null,
-        "PAUSED",
-        reason || "BUSY",
-        new Date(Date.now() + 60 * 60 * 1000) // Pause for 1 hour
-      );
-    }
-
-    return res.status(200).json({ status: "success" });
-  } catch (err: any) {
-    logger.error(`[Test Endpoint] Error: ${err.message}`);
-    return res.status(500).json({ error: err.message });
-  }
-});
-
-// 404 handler
-app.use((req: Request, res: Response) => {
-  res.status(404).json({
-    status: "error",
-    message: `Cannot ${req.method} ${req.url}`,
-  });
-});
-
-// Global error handler
+app.use((_req, _res, next) => next(new HttpError(404, "Not found")));
+app.use("/api/v2", errorResponder);
 app.use(errorHandler);
 
-// Header logging middleware
-app.use((req, _res, next) => {
-  if (Object.keys(req.headers).length === 0) {
-    logger.warn(`⚠️  No headers on ${req.method} ${req.originalUrl}`);
-  }
-  next();
-});
-
-// Start the server ONLY ONCE - using the HTTP server that has Socket.IO attached
 if (process.env.NODE_ENV !== "test") {
-  bootLog("calling server.listen()");
-  server.listen(port, () => {
-    bootLog(`LISTENING on port ${port} — boot complete`);
-    logger.info(
-      `🚀 Server running on port ${port} in ${
-        process.env.NODE_ENV || "development"
-      } mode`
-    );
-    logger.info(`📡 API accessible at http://localhost:${port}${apiPrefix}`);
-    logger.info(
-      `🔌 Socket.IO accessible at http://localhost:${port}/socket.io/`
-    );
-  });
+  startRealtime(server);
+  setupHousekeepingJob();
+  if (process.env.BOTS_ENABLED !== "false") {
+    // Loaded only when needed: the bot code and its LLM clients are a large part of the server's memory.
+    require("./jobs/aiEngagementJob").setupAiEngagementJob();
+    require("./jobs/botVisitsJob").setupBotVisitsJob();
+    require("./services/simulation/behaviorPlanner.service").BehaviorPlannerService.init();
+    void require("./services/simulation/aiPresenceService").AiPresenceService.init();
+  }
+  server.listen(port, () => console.log(`API ready on :${port} (bots ${process.env.BOTS_ENABLED !== "false" ? "on" : "off"})`));
+
+  const stop = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 8000).unref();
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  process.on("unhandledRejection", (e: any) => console.error("[unhandled]", e?.stack || e));
 }
 
 export default app;

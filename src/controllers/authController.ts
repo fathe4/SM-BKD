@@ -15,10 +15,10 @@ import crypto from "crypto";
 
 config();
 
-const JWT_SECRET = process.env.JWT_SECRET || "your_jwt_secret_key_here";
+const JWT_SECRET = process.env.JWT_SECRET!;
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "7d";
 const JWT_REFRESH_SECRET =
-  process.env.JWT_REFRESH_SECRET || "your_refresh_token_secret_here";
+  process.env.JWT_REFRESH_SECRET!;
 const JWT_REFRESH_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || "30d";
 
 /**
@@ -68,7 +68,7 @@ export class AuthController {
       // Generate token
       const token = jwt.sign(
         { id: newUser.id },
-        process.env.JWT_SECRET || "default_secret",
+        JWT_SECRET,
         { expiresIn: "7d" }
       );
 
@@ -138,7 +138,7 @@ export class AuthController {
         user.password_hash
       );
       if (!isPasswordValid) {
-        throw new AppError("Invalid Password", 401);
+        throw new AppError("Invalid credentials", 401);
       }
 
       // Generate JWT token
@@ -185,7 +185,7 @@ export class AuthController {
         }
       }
       // Remove sensitive information
-      const { password_hash, ...userWithoutPassword } = user;
+      const { password_hash, reset_password_token, reset_password_expires, ...userWithoutPassword } = user as any;
 
       // Check if user is premium (has active subscription)
       const subscription = await getActiveSubscriptionForUser(user.id);
@@ -305,7 +305,7 @@ export class AuthController {
       }
 
       // Remove sensitive information
-      const { password_hash, ...userWithoutPassword } = user;
+      const { password_hash, reset_password_token, reset_password_expires, ...userWithoutPassword } = user as any;
 
       res.status(200).json({
         status: "success",

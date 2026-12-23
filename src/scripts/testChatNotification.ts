@@ -3,7 +3,8 @@ import { supabaseAdmin } from "../config/supabase";
 import jwt from "jsonwebtoken";
 import axios from "axios";
 
-const JWT_SECRET = process.env.JWT_SECRET || "your_jwt_secret_key_here";
+const JWT_SECRET = process.env.JWT_SECRET as string;
+if (!JWT_SECRET) throw new Error("JWT_SECRET is not set");
 
 async function run() {
   console.log("--- STARTING CHAT NOTIFICATION TEST ---");

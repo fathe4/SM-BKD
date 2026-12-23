@@ -1,6 +1,6 @@
 /**
  * Universal LLM client interface.
- * Every provider adapter (OpenAI, Groq, Anthropic, etc.) must implement this.
+ * Every provider adapter must implement this.
  * Callers never import a provider directly — they go through LlmProvider.for(task).
  */
 
@@ -21,7 +21,7 @@ export interface LlmCallParams {
   messages: LlmMessage[];
   temperature?: number;
   max_tokens?: number;
-  /** Request JSON object output. Only supported by OpenAI-compatible endpoints. */
+  /** Request JSON object output. */
   response_format?: { type: "json_object" | "text" };
   /**
    * Reasoning effort for reasoning models (gpt-oss etc.).

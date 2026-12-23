@@ -92,7 +92,7 @@ export class EnhancedMessageService {
   /**
    * Hook to check chat participants and advance relationship stage if it is an AI <-> Human direct chat.
    */
-  private static async hookAdvanceRelationship(chatId: string, senderId: string): Promise<void> {
+  static async hookAdvanceRelationship(chatId: string, senderId: string): Promise<void> {
     try {
       const participants = await this.getChatParticipants(chatId);
       if (participants.length !== 2) return;

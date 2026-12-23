@@ -6,22 +6,20 @@ config();
 
 // Get Supabase credentials from environment variables
 const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseAnonKey = process.env.SUPABASE_KEY;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_KEY;
 
 // Validate environment variables
-if (!supabaseUrl || !supabaseAnonKey) {
-  logger.error("Missing Supabase credentials. Check your .env file");
+if (!supabaseUrl || !supabaseServiceKey) {
+  logger.error("SUPABASE_URL and SUPABASE_SERVICE_KEY are required. Check your .env file");
   process.exit(1);
 }
 
-// Create a Supabase client with the anon key (for client-side operations)
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
-
-// Create a Supabase admin client with the service role key (for server-side operations)
-export const supabaseAdmin = supabaseServiceKey
-  ? createClient(supabaseUrl, supabaseServiceKey)
-  : null;
+// This is a server: every query uses the service key, so the database can refuse the public anon key
+// entirely (see db/migrations/002_lockdown.sql). Access rules live in the API and the sm_* functions.
+export const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
+  auth: { persistSession: false, autoRefreshToken: false },
+}) as ReturnType<typeof createClient<any>> | null;
+export const supabase = supabaseAdmin!;
 
 // Function to check if the Supabase connection is working
 export const checkSupabaseConnection = async () => {
