@@ -26,6 +26,18 @@ CREATE TABLE IF NOT EXISTS push_tokens (
   updated_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
 
+-- ───────────────────────── allowed values
+-- The first version's rules are narrower than what the app offers now (text stories, hidden listings, reporting a listing...).
+ALTER TABLE stories DROP CONSTRAINT IF EXISTS stories_media_type_check;
+ALTER TABLE stories ADD CONSTRAINT stories_media_type_check CHECK (media_type IN ('image','video','text'));
+ALTER TABLE marketplace_listings DROP CONSTRAINT IF EXISTS marketplace_listings_status_check;
+ALTER TABLE marketplace_listings ADD CONSTRAINT marketplace_listings_status_check CHECK (status IN ('active','sold','expired','inactive','deleted'));
+ALTER TABLE notifications DROP CONSTRAINT IF EXISTS notifications_reference_type_check;
+ALTER TABLE notifications ADD CONSTRAINT notifications_reference_type_check CHECK (reference_type IN ('comment','reaction','boost','boost_expired','friend_request','friend_request_accepted'));
+ALTER TABLE reports DROP CONSTRAINT IF EXISTS reports_reported_type_check;
+ALTER TABLE reports ADD CONSTRAINT reports_reported_type_check CHECK (reported_type IN ('user','post','comment','message','listing'));
+ALTER TABLE reports DROP CONSTRAINT IF EXISTS reports_reason_check; -- the API checks the length; the wording belongs to the apps
+
 -- ───────────────────────── indexes
 CREATE INDEX IF NOT EXISTS idx_posts_public_feed ON posts (created_at DESC) WHERE NOT is_deleted AND visibility = 'public';
 CREATE INDEX IF NOT EXISTS idx_posts_author ON posts (user_id, created_at DESC) WHERE NOT is_deleted;
@@ -597,6 +609,19 @@ BEGIN
       FROM user_subscriptions WHERE user_id=p.user_id AND subscription_tier_id=p.reference_id AND status='active';
   ELSE PERFORM sm_activate_boost(p.reference_id); END IF;
   RETURN true;
+END $$;
+
+-- Once a day: records the bots no longer need. What people wrote is never touched. Without this the bots' notes outgrow everything else.
+CREATE OR REPLACE FUNCTION sm_cleanup() RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE a int; b int; c int; d int; e int; f int;
+BEGIN
+  DELETE FROM feed_items WHERE created_at<now()-interval '7 days'; GET DIAGNOSTICS a=ROW_COUNT;
+  DELETE FROM behavior_jobs WHERE status IN ('done','failed') AND created_at<now()-interval '3 days'; GET DIAGNOSTICS b=ROW_COUNT;
+  DELETE FROM simulation_decision_logs WHERE created_at<now()-interval '7 days'; GET DIAGNOSTICS c=ROW_COUNT;
+  DELETE FROM notifications n USING users u WHERE u.id=n.user_id AND ((u.is_ai AND n.created_at<now()-interval '3 days') OR (n.is_read AND n.created_at<now()-interval '90 days')); GET DIAGNOSTICS d=ROW_COUNT;
+  DELETE FROM feed_candidates WHERE expires_at<now()-interval '7 days'; GET DIAGNOSTICS e=ROW_COUNT;
+  DELETE FROM scraped_candidates WHERE expires_at<now()-interval '7 days'; GET DIAGNOSTICS f=ROW_COUNT;
+  RETURN jsonb_build_object('feed_items',a,'jobs',b,'logs',c,'notifications',d,'candidates',e,'scraped',f);
 END $$;
 
 CREATE OR REPLACE FUNCTION sm_housekeeping() RETURNS jsonb LANGUAGE plpgsql AS $$

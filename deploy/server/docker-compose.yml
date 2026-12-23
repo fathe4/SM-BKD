@@ -1,0 +1,44 @@
+# The live server: API, website, Redis and the REST layer over PostgreSQL (the sm-db container of SM-selfhost-supabase).
+# Lives in ~/dambala with api.env and rest.env, which are never committed. nginx stands in front.
+name: dambala
+x-log: &log { driver: json-file, options: { max-size: 5m, max-file: "2" } }
+services:
+  rest:
+    image: postgrest/postgrest:v12.2.3
+    env_file: rest.env
+    networks: { live-db: { aliases: [dambala-rest] } }
+    mem_limit: 96m
+    restart: unless-stopped
+    logging: *log
+  proxy:
+    image: caddy:2
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro"]
+    networks: { live-db: { aliases: [dambala-proxy] } }
+    mem_limit: 64m
+    restart: unless-stopped
+    logging: *log
+  redis:
+    image: redis:7-alpine
+    command: redis-server --maxmemory 64mb --maxmemory-policy allkeys-lru --save "" --appendonly no
+    networks: { live-db: { aliases: [dambala-redis] } }
+    mem_limit: 96m
+    restart: unless-stopped
+    logging: *log
+  api:
+    image: dambala-api:v2
+    env_file: api.env
+    ports: ["127.0.0.1:8080:5000"]
+    networks: { live-db: { aliases: [dambala-api] } }
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *log
+  web:
+    image: dambala-web:v2
+    environment: { API_INTERNAL_URL: "http://dambala-api:5000" }
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [live-db]
+    mem_limit: 320m
+    restart: unless-stopped
+    logging: *log
+networks:
+  live-db: { external: true, name: sm-selfhost-supabase_sm-net }

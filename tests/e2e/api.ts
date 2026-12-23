@@ -213,6 +213,7 @@ async function main() {
   check("listing", lst.price === 120.5 && lst.images[0] === img("bike") && lst.mine, lst);
   check("search listing", (await call("GET", `/market/listings?q=${tag}`, ben)).b.listings[0]?.id === lst.id);
   check("price filter", (await call("GET", `/market/listings?q=${tag}&max=100`, ben)).b.total === 0);
+  for (const [type, id] of [["listing", lst.id], ["user", ana.id]]) check(`report a ${type}`, (await call("POST", "/reports", ben, { type, id, reason: "Spam or scam" })).s === 201);
   check("seller cannot message self", (await call("POST", "/chats/listing", ana, { listing_id: lst.id })).s === 400);
   const [m1, m2] = [(await call("POST", "/chats/listing", ben, { listing_id: lst.id })).b, (await call("POST", "/chats/listing", dee, { listing_id: lst.id })).b];
   check("each buyer gets a separate chat", m1.id !== m2.id && m1.type === "listing" && m1.listing.id === lst.id, [m1.id, m2.id]);
@@ -241,6 +242,7 @@ async function main() {
   };
   check("forged webhook refused", (await hook("whsec_forged", pay.id)) === 400);
   check("webhook accepted, twice", (await hook(process.env.STRIPE_WEBHOOK_SECRET!, pay.id)) === 200 && (await hook(process.env.STRIPE_WEBHOOK_SECRET!, pay.id)) === 200);
+  check("told that the boost started", (await call("GET", "/me/notifications", ana)).b.notifications?.some((n: any) => /boost has started/i.test(n.content)));
   check("boost active", (await call("GET", "/billing/boosts", ana)).b.boosts[0]?.status === "active");
   const spons = (await call("GET", "/posts/feed?limit=5", dee)).b.posts.filter((x: any) => x.sponsored);
   check("stranger sees it as sponsored", spons.length === 1 && spons[0].id === pub.id, spons.map((x: any) => x.id));

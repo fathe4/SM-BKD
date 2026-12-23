@@ -14,4 +14,8 @@ export function setupHousekeepingJob() {
   new CronJob("* * * * *", () => {
     housekeeping().catch((e) => console.error("[housekeeping]", e.message));
   }, null, true, "UTC");
+  // A quiet moment for clearing the bots' old records.
+  new CronJob("20 8 * * *", () => {
+    rpc("sm_cleanup").then((n) => console.log("[cleanup]", JSON.stringify(n)), (e) => console.error("[cleanup]", e.message));
+  }, null, true, "UTC");
 }
