@@ -4,7 +4,7 @@ import { POSTING_PROFILES } from "../../config/postingProfiles";
 import { LlmRendererService } from "./llmRenderer.service";
 import { PostService } from "../postService";
 import { PostVisibility } from "../../models/post.model";
-import { ScraperService } from "./scraper.service";
+import { ingestFeeds, mirrorImage } from "./feedIngest.service";
 import { UUID } from "crypto";
 import { redisService } from "../redis.service";
 
@@ -187,32 +187,23 @@ export class ContentEngineService {
             }
 
             // Fetch ALL titles of candidates that have already been posted globally by any AI persona
-            const { data: allUsedPosts } = await supabaseAdmin!
-                .from("posts")
-                .select("source")
-                .not("source", "is", null);
-
-            const publishedSourcesSet = new Set(
-                (allUsedPosts || []).map(p => p.source).filter(Boolean)
-            );
-
-            // Fetch image URLs of all posts that have ever been published globally
-            const { data: allUsedMedia } = await supabaseAdmin!
-                .from("post_media")
-                .select("media_url")
-                .not("media_url", "is", null);
-
-            const publishedMediaUrlsSet = new Set(
-                (allUsedMedia || []).map(m => m.media_url).filter(Boolean)
-            );
+            // Global duplicates are stopped by the unique index on posts.source; loading every old post here was wasted work.
+            const publishedSourcesSet = new Set<string>();
+            const publishedMediaUrlsSet = new Set<string>();
 
             // Fetch titles of candidates that have already been posted globally by any AI persona in the last 3 days
             const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
             const { data: recentlyUsedPosts } = await supabaseAdmin!
                 .from("posts")
-                .select("source")
+                .select("source, source_name")
                 .gte("created_at", threeDaysAgo)
-                .not("source", "is", null);
+                .not("source", "is", null)
+                .order("created_at", { ascending: false });
+
+            // Take turns between sites: each of a site's posts among the latest 20 makes its next article less likely.
+            const siteUse = new Map<string, number>();
+            for (const p of (recentlyUsedPosts || []).slice(0, 20) as any[]) siteUse.set(p.source_name, (siteUse.get(p.source_name) ?? 0) + 1);
+            const rank = (cand: any) => cand.importance - 0.2 * (siteUse.get(cand.metadata_json?.source_name || cand.source) ?? 0);
 
             const usedCandidateTitles = new Set(
                 (recentlyUsedPosts || [])
@@ -238,8 +229,9 @@ export class ContentEngineService {
                 .select("*")
                 .in("candidate_type", ["news", "trending_discussion"])
                 .eq("is_used", false)
+                .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`) // never old news
                 .order("importance", { ascending: false })
-                .limit(1000);
+                .limit(150);
 
             // Helper function to filter candidates by usage and similarity
             const getUnusedCandidates = (cands: any[]) => {
@@ -258,7 +250,7 @@ export class ContentEngineService {
 
                     const hasUsedMedia = cand.imageurl && usedMediaUrls.has(cand.imageurl);
                     return !isTooSimilar && !hasUsedMedia;
-                });
+                }).sort((a, b) => rank(b) - rank(a));
             };
 
             let allUnused = getUnusedCandidates(candidates || []);
@@ -271,14 +263,15 @@ export class ContentEngineService {
                     .select("*")
                     .in("candidate_type", ["news", "trending_discussion"])
                     .eq("is_used", false)
+                .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`) // never old news
                     .order("importance", { ascending: false })
-                    .limit(1000);
+                    .limit(150);
                 allUnused = getUnusedCandidates(fallback || []);
             }
 
             if (allUnused.length === 0) {
                 logger.warn("Zero unused candidates remaining in feed_candidates pool! Triggering background scraper...");
-                ScraperService.runScraperPipeline().catch(err => {
+                ingestFeeds().catch((err: any) => {
                     logger.error(`Error running background scraper on empty pool: ${err.message}`);
                 });
             }
@@ -388,7 +381,7 @@ export class ContentEngineService {
                     }
 
                     logger.info(`@${persona.username} evaluating candidate: "${cand.title}" (Score: ${cand.importance.toFixed(2)})`);
-                    newsImageUrl = cand.imageurl || null;
+                    newsImageUrl = await mirrorImage(cand.imageurl || null);
                     postSource = cand.title;
 
                     // Check if candidate has pre-generated variations inside metadata_json
@@ -458,6 +451,8 @@ export class ContentEngineService {
                                 visibility: PostVisibility.PUBLIC,
                                 is_ai_generated: true,
                                 source: postSource,
+                                source_url: metadata.source_url || null,
+                                source_name: metadata.source_name || cand.source || null,
                                 prompt_tokens,
                                 completion_tokens,
                                 estimated_cost_usd

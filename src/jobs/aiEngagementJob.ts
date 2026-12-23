@@ -1,5 +1,4 @@
 import { createClient } from "@supabase/supabase-js";
-import OpenAI from "openai";
 import { CronJob } from "cron";
 import { logger } from "../utils/logger";
 import { SimulationEngine } from "../services/simulation/simulationEngine";
@@ -11,7 +10,6 @@ import Parser from "rss-parser";
 import axios from "axios";
 
 const supabase = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_KEY!);
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
 const MAX_AI_LIKES = 5;
 const MAX_AI_COMMENTS = 3;
@@ -185,38 +183,6 @@ export async function runQueueProcessor() {
   await SimulationEngine.processBehaviorQueue();
 }
 
-// ------------------- AI GENERATION -------------------
-
-async function generatePost(persona: any) {
-  const completion = await openai.chat.completions.create({
-    model: "gpt-4o-mini",
-    messages: [
-      {
-        role: "user",
-        // Enhanced Prompt
-        content: `Write a short social media post (max 15 words)\n\nCategory: ${persona.category}\nTone: ${persona.tone}\n\nRules:\n- Sound natural, not robotic\n- Avoid hashtags\n- Avoid being too perfect\n- Slight human imperfection is okay`,
-      },
-    ],
-  });
-
-  return completion.choices[0].message.content;
-}
-
-async function generateComment(postContent: string) {
-  const completion = await openai.chat.completions.create({
-    model: "gpt-4o-mini",
-    messages: [
-      {
-        role: "user",
-        // Enhanced Comment Prompt using post content
-        content: `Write a short, natural social media comment (max 8 words) reacting to this post:\n"${postContent}"\n\nRules:\n- casual tone\n- sometimes neutral or questioning, not always positive\n- no emojis most of the time\n- avoid generic phrases like "Great post" or "Nice one"`,
-      },
-    ],
-  });
-
-  return completion.choices[0].message.content || "";
-}
-
 // ------------------- RSS FEED AGGREGATION & MEDIA MIRRORING -------------------
 
 const parser = new Parser({
@@ -293,7 +259,7 @@ async function uploadToCloudinary(imageUrl: string): Promise<string | null> {
     });
     const buffer = Buffer.from(response.data, 'binary');
     const base64Data = buffer.toString('base64');
-    const mimeType = response.headers['content-type'] || 'image/jpeg';
+    const mimeType = String(response.headers['content-type'] || 'image/jpeg');
     const dataUri = `data:${mimeType};base64,${base64Data}`;
     
     const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
@@ -317,29 +283,6 @@ async function uploadToCloudinary(imageUrl: string): Promise<string | null> {
     logger.error(`Failed to upload image to Cloudinary: ${errMsg}`);
     return null;
   }
-}
-
-async function generateOpinionPost(persona: any, title: string, summary: string) {
-  const completion = await openai.chat.completions.create({
-    model: "gpt-4o-mini",
-    messages: [
-      {
-        role: "user",
-        content: `You are an expert in "${persona.category}" with profile name "${persona.username}" and a "${persona.tone}" tone.
-You read this trending article:
-Title: "${title}"
-Summary: "${summary.slice(0, 500)}"
-
-Write a short, engaging social media post (max 20 words) sharing your opinion, perspective, or take on this.
-Rules:
-- Speak in the first person ("I think...", "Interesting to see...", etc.).
-- Sound like a real person, not an AI.
-- Do not mention AI or OpenAI.`,
-      },
-    ],
-  });
-
-  return completion.choices[0].message.content;
 }
 
 // ------------------- UTILS -------------------

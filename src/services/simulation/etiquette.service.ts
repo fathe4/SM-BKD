@@ -48,10 +48,8 @@ export class EtiquetteService {
       const profile = persona.persona_conversation_profiles;
 
       // 2. Respect waking hour constraints (awake if local time between 7am and 11pm)
-      const timezoneOffset = this.getTimezoneOffset(persona.timezone);
-      const localHour = (new Date().getUTCHours() + timezoneOffset + 24) % 24;
-      if (localHour < 7 || localHour > 23) {
-        logger.info(`Persona @${persona.username} is sleeping (local hour: ${localHour}). Skipping evaluation.`);
+      if (!this.isAwake(persona.timezone)) {
+        logger.info(`Persona @${persona.username} is sleeping. Skipping evaluation.`);
         return;
       }
 
@@ -153,7 +151,7 @@ export class EtiquetteService {
             } else {
               humanCommentsCount++;
             }
-            if (c.user_id === personaId) {
+            if (c.user_id === persona.user_id) {
               hasPersonaAlreadyCommented = true;
             }
           });
@@ -288,25 +286,7 @@ export class EtiquetteService {
       // Record the view
       logger.info(`👀 @${persona.username} viewed post by @${postCreatorUsername}: "${candidateTitle.slice(0, 50)}..."`);
       
-      // Update post view count
-      if (candidate.reference_id && candidate.candidate_type === "user_post") {
-        const { data: post } = await supabaseAdmin!
-          .from("posts")
-          .select("view_count")
-          .eq("id", candidate.reference_id)
-          .single();
-        if (post) {
-          // Increment by 1 for the persona, plus a random range of guest/anonymous views (e.g., 2 to 5)
-          const guestViews = Math.floor(Math.random() * 4) + 2;
-          const newViews = (post.view_count || 0) + guestViews;
-          await supabaseAdmin!
-            .from("posts")
-            .update({ view_count: newViews })
-            .eq("id", candidate.reference_id);
-          logger.info(`📈 Incremented view count by ${guestViews} (total: ${newViews}) for @${postCreatorUsername}'s post: "${candidateTitle.slice(0, 50)}..."`);
-        }
-      }
-
+      // The post's own view count is kept by sm_bot_visits: one view per bot.
       // Update content metrics views
       const { data: metric } = await supabaseAdmin!
         .from("content_metrics")
@@ -314,10 +294,9 @@ export class EtiquetteService {
         .eq("feed_candidate_id", candidate.id)
         .maybeSingle();
       if (metric) {
-        const guestViews = Math.floor(Math.random() * 4) + 2;
         await supabaseAdmin!
           .from("content_metrics")
-          .update({ views: (metric.views || 0) + guestViews })
+          .update({ views: (metric.views || 0) + 1 })
           .eq("feed_candidate_id", candidate.id);
       }
 
@@ -494,6 +473,11 @@ export class EtiquetteService {
     logger.info(`✅ Enqueued behavior job [${actionType}] for @${username} to run at ${runAt} (in ${delayMinutes} minutes)`);
   }
 
+  /** Awake between 7:00 and 23:59 in the persona's own time zone. */
+  static isAwake(timezone: string | null): boolean {
+    return (new Date().getUTCHours() + this.getTimezoneOffset(timezone || "UTC") + 24) % 24 >= 7;
+  }
+
   private static getTimezoneOffset(tz: string): number {
     // Basic mapping
     const map: Record<string, number> = {
@@ -504,7 +488,9 @@ export class EtiquetteService {
       'UTC': 0,
       'GMT': 0,
       'CET': 1,
-      'CEST': 2
+      'CEST': 2,
+      'SGT': 8,
+      'AEST': 10
     };
     return map[tz.toUpperCase()] || 0;
   }

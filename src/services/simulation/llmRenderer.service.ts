@@ -50,25 +50,14 @@ EXAMPLES of direct response style:
 Write a matching response to that specific post. Do not output any analysis, thoughts, or prefixes. Just write the direct response itself.`;
 
       if (imageUrl) {
-        textContent += `\nAn image is attached to the post. Look at the attached image carefully and comment on a specific visual detail from it.`;
+        textContent += `\nThe post also has a photo that you cannot see. Reply to the text only, and never describe or guess what the photo shows.`;
       }
 
       if (existingComments && existingComments.length > 0) {
         textContent += `\n\nHere are the comments that other users have already written on this post. Read them carefully and avoid repeating their phrasing, observations, or ideas:\n${existingComments.map((c) => `- "${c}"`).join("\n")}\n\nCRITICAL: Your comment must NOT repeat or reuse the same observations, keywords, or topics that are already discussed in the comments above. Try to cover a different aspect or react in a unique way.`;
       }
 
-      if (imageUrl) {
-        if (cfg.provider === "openai") {
-          userPromptContent = [
-            { type: "text", text: textContent },
-            { type: "image_url", image_url: { url: imageUrl } }
-          ];
-        } else {
-          userPromptContent = `${textContent}\n\n[Image context: There is an image attached at ${imageUrl}. Since you cannot view the image directly, reply to the text content naturally and refer to the presence of the image if relevant.]`;
-        }
-      } else {
-        userPromptContent = textContent;
-      }
+      userPromptContent = textContent;
     } else {
       // Default Post / Generation Prompt
       let postInstructions = "";

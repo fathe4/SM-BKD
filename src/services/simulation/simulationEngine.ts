@@ -7,8 +7,6 @@ import { EtiquetteService } from "./etiquette.service";
 import { LlmRendererService } from "./llmRenderer.service";
 import { CommentService } from "../commentService";
 import { ReactionService } from "../reactionService";
-import { ChatService } from "../chatService";
-import { EnhancedMessageService } from "../enhancedMessageService";
 import { TargetType, ReactionType } from "../../models/interaction.model";
 import { Intent } from "../../models/ai-persona.model";
 import { UUID } from "crypto";
@@ -16,8 +14,9 @@ import { POSTING_PROFILES } from "../../config/postingProfiles";
 import { ContentEngineService } from "./contentEngine.service";
 import { AiBehaviorService } from "./aiBehavior.service";
 import { getUserBasicProfile } from "../../utils/profileUtils";
-import { getIO } from "../../socketio";
-import { getUserSocketIds } from "../../socketio/handlers/connectionHandler";
+import { openDirect, sendMessage } from "../../v2/chat";
+import { emitTo } from "../../v2/realtime";
+import { ingestFeeds } from "./feedIngest.service";
 
 export class SimulationEngine {
   /** Overlap guard: only one cycle at a time (1-core CPU protection). */
@@ -67,17 +66,16 @@ export class SimulationEngine {
       logger.info("Running Ingestion & Content Discovery phase...");
       let discoveryCount = 0;
 
-      if (currentTick === 0 || currentTick % 180 === 0) {
-        logger.info("RSS & DEV.to Discovery Pipeline is disabled. Skipping.");
+      // Light public feeds every 45 minutes. The X/Twitter browser scraper needs 400-700 MB per run,
+      // so it only starts when BOTS_BROWSER_SCRAPER=true on a machine that can afford it.
+      if (currentTick % 45 === 0) discoveryCount = (await ingestFeeds()).added;
+      if (process.env.BOTS_BROWSER_SCRAPER === "true" && currentTick % 180 === 0) {
         try {
           const { ScraperService } = require("./scraper.service");
-          const scrapedCount = await ScraperService.runScraperPipeline();
-          logger.info(`Playwright scraped and ingested ${scrapedCount} posts.`);
-        } catch (scrapErr: any) {
-          logger.error(`Playwright scraper error in cycle: ${scrapErr.message}`);
+          logger.info(`Browser scraper ingested ${await ScraperService.runScraperPipeline()} posts.`);
+        } catch (err: any) {
+          logger.error(`Browser scraper error: ${err.message}`);
         }
-      } else {
-        logger.info(`Skipping discovery pipeline for tick ${currentTick} (runs every 180 ticks).`);
       }
 
       const postCount = await IngestionService.ingestUserPosts();
@@ -85,7 +83,7 @@ export class SimulationEngine {
 
       // 2. Rank candidates and refresh caches
       logger.info("Running Ranking phase...");
-      await RankingService.refreshFeedCaches();
+      if (currentTick % 5 === 0) await RankingService.refreshFeedCaches();
 
       // 3. Increment global clock
       if (clockState) {
@@ -137,7 +135,10 @@ export class SimulationEngine {
           );
         }
 
-        for (const persona of personas) {
+        // A random handful per minute gives the same daily behaviour with a fixed, small number of queries.
+        const perTick = Number(process.env.BOTS_PER_TICK) || 12;
+        const sample = [...personas].sort(() => Math.random() - 0.5).slice(0, perTick);
+        for (const persona of sample) {
           const state = (persona.persona_states as any);
           const convProfile = (persona.persona_conversation_profiles as any);
           
@@ -319,8 +320,6 @@ export class SimulationEngine {
       }
 
       // 5. Process execution queue (behavior_jobs)
-      logger.info("Running Queue Processor phase...");
-      await this.processBehaviorQueue();
 
       // 6. Evolve and decay dynamic metrics hourly/daily
       await this.runDynamicDecays();
@@ -451,7 +450,7 @@ export class SimulationEngine {
     };
 
     // Spawn 5 concurrent workers
-    const workers = Array.from({ length: 5 }, () => worker());
+    const workers = Array.from({ length: 2 }, () => worker());
     await Promise.all(workers);
   }
 
@@ -774,12 +773,7 @@ export class SimulationEngine {
         // 4. Create or obtain direct chat
         let chatId = existingChatId;
         if (!chatId) {
-          const chatRes = await ChatService.createChat({
-            context_type: "direct",
-            creator_id: persona.user_id as UUID,
-            is_group_chat: false
-          }, [humanUserId]);
-          chatId = chatRes.chat.id;
+          chatId = await openDirect(persona.user_id, humanUserId);
         }
 
         // 5. Generate message content
@@ -829,21 +823,11 @@ export class SimulationEngine {
         }
 
         // 6. Typing Simulation and Broadcast
-        const io = getIO();
-        const humanSocketIds = getUserSocketIds(humanUserId);
-
-        if (io && humanSocketIds.length > 0) {
-          const typingPayload = { chatId, userId: persona.user_id, name: persona.username, isTyping: true, timestamp: new Date() };
-          humanSocketIds.forEach(sid => io.to(sid).emit("chat:typing", typingPayload));
-          await new Promise(resolve => setTimeout(resolve, getTypingDurationMs(greetingText)));
-          humanSocketIds.forEach(sid => io.to(sid).emit("chat:typing", { ...typingPayload, isTyping: false }));
-        }
-
-        const message = await EnhancedMessageService.createMessage({
-          chat_id: chatId as UUID,
-          sender_id: persona.user_id as UUID,
-          content: greetingText
-        } as any);
+        const typing = (on: boolean) => emitTo(humanUserId, "typing", { chat_id: chatId, user_id: persona.user_id, typing: on });
+        typing(true);
+        await new Promise(resolve => setTimeout(resolve, getTypingDurationMs(greetingText)));
+        typing(false);
+        await sendMessage(persona.user_id, chatId!, { content: greetingText });
 
         // 7. Update fatigue stats and interaction metadata
         const { InteractionStatsService } = require("./interactionStats.service");
@@ -866,8 +850,6 @@ export class SimulationEngine {
             })
             .eq("persona_id", persona.id);
         }
-
-        await AiBehaviorService.broadcastMessage(humanUserId, chatId, persona.user_id, persona.username, greetingText, message);
         logger.info(`✅ Executed greeting job (${job.action_type}) for @${persona.username} -> Human ${humanUserId}`);
       }
 

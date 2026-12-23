@@ -11,6 +11,9 @@
     "pull-types": "npx supabase@latest gen types typescript --project-id wvtttpjptmuzdtorhoer > src/types/supabase.ts",
     "lint": "eslint . --ext .ts",
     "test": "jest",
+    "e2e": "ts-node --transpile-only tests/e2e/api.ts",
+    "e2e:social": "ts-node --transpile-only tests/e2e/social.ts",
+    "e2e:live": "ts-node --transpile-only tests/e2e/live.ts",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "test:feed": "jest tests/feed.test.ts",
@@ -45,15 +48,17 @@
     "morgan": "^1.10.0",
     "multer": "^1.4.5-lts.1",
     "nodemailer": "^7.0.9",
-    "openai": "^6.34.0",
     "playwright": "^1.61.1",
     "rss-parser": "^3.13.0",
     "socket.io": "^4.8.1",
     "stripe": "^18.5.0",
-    "supabase": "^2.23.4",
     "uuid": "^9.0.1",
     "winston": "^3.11.0",
     "zod": "^4.0.8"
+  },
+  "resolutions": {
+    "@types/express": "^4.17.21",
+    "@types/express-serve-static-core": "^4.17.33"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
@@ -77,6 +82,7 @@
     "mocha": "^11.1.0",
     "nodemon": "^3.0.2",
     "sinon": "^19.0.2",
+    "socket.io-client": "^4.8.1",
     "supertest": "^7.0.0",
     "ts-jest": "^29.2.6",
     "ts-node": "^10.9.2",

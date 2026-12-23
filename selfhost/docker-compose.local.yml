@@ -1,0 +1,41 @@
+name: sm-local
+services:
+  db:
+    build: ./db
+    container_name: sm-db
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports: ["127.0.0.1:54322:5432"]
+    volumes:
+      - sm-pg:/var/lib/postgresql
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+      interval: 3s
+      retries: 40
+    restart: unless-stopped
+  rest:
+    image: postgrest/postgrest:v12.2.12
+    container_name: sm-rest
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${PGRST_JWT_SECRET}
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+  gateway:
+    image: nginx:1.24
+    container_name: sm-gateway
+    ports: ["127.0.0.1:8080:80"]
+    volumes: ["./nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    depends_on: [rest]
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    container_name: sm-redis
+    ports: ["127.0.0.1:6379:6379"]
+    restart: unless-stopped
+volumes:
+  sm-pg:

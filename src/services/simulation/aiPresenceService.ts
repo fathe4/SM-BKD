@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "../../config/supabase";
 import { logger } from "../../utils/logger";
 import { getIO } from "../../socketio";
+import { setPersonaPresence } from "../../v2/realtime";
 
 export interface AiPresenceCache {
   userId: string;
@@ -22,6 +23,7 @@ export class AiPresenceService {
   static async init(): Promise<void> {
     try {
       logger.info("Initializing AI Presence Service...");
+      setPersonaPresence((id) => this.cache.get(id)?.presenceState === "ONLINE");
       
       // Load all AI users and their persona states/identities
       const { data: personas, error } = await supabaseAdmin!
@@ -139,15 +141,7 @@ export class AiPresenceService {
     try {
       const io = getIO();
       if (io) {
-        const clientStatus = presenceState === "ONLINE" ? "online" : "offline";
-        
-        io.emit("user:status", {
-          userId,
-          status: clientStatus,
-          lastActive: cacheItem.lastActive.toISOString(),
-          presenceState,
-          currentActivity
-        });
+        io.to(`p:${userId}`).emit("presence", { user_id: userId, online: presenceState === "ONLINE" });
       }
     } catch (err: any) {
       logger.debug(`Could not broadcast AI presence (Socket server not initialized or offline): ${err.message}`);

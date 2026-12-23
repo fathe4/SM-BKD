@@ -1,0 +1,27 @@
+import { Router } from "express";
+import { limit, requireAuth } from "./core";
+import auth from "./routes/auth";
+import billing from "./routes/billing";
+import chats, { messages } from "./routes/chats";
+import market from "./routes/market";
+import me from "./routes/me";
+import { reports, search, stories, uploads } from "./routes/misc";
+import people from "./routes/people";
+import posts, { comments } from "./routes/posts";
+
+const v2 = Router();
+v2.use("/auth", auth);
+v2.use(requireAuth, limit("api", 600, 60));
+v2.use("/me", me);
+v2.use("/people", people);
+v2.use("/posts", posts);
+v2.use("/comments", comments);
+v2.use("/chats", chats);
+v2.use("/messages", messages);
+v2.use("/market", market);
+v2.use("/billing", billing);
+v2.use("/stories", stories);
+v2.use("/search", search);
+v2.use("/reports", reports);
+v2.use("/uploads", uploads);
+export default v2;

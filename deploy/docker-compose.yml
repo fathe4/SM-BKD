@@ -1,0 +1,33 @@
+# Everything except the database (Supabase), sized for a server with 2 GB of memory.
+# Expects SM-CLIENT-2025 beside SM-BKD. Settings come from SM-BKD/.env. See the README.
+services:
+  api:
+    build: ..
+    env_file: ../.env
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      REDIS_URL: redis://redis:6379
+      TRUST_PROXY: 1
+    depends_on: [redis]
+    ports: ["127.0.0.1:5000:5000"]
+    mem_limit: 512m
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ../../SM-CLIENT-2025
+      args:
+        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:?Set PUBLIC_API_URL, for example https://api.dambala.ca}
+    environment:
+      API_INTERNAL_URL: http://api:5000
+    depends_on: [api]
+    ports: ["127.0.0.1:3000:3000"]
+    mem_limit: 384m
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --maxmemory 64mb --maxmemory-policy allkeys-lru --save "" --appendonly no
+    mem_limit: 96m
+    restart: unless-stopped

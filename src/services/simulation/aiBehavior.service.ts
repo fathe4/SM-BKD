@@ -2,14 +2,13 @@ import { supabaseAdmin } from "../../config/supabase";
 import { logger } from "../../utils/logger";
 import { FriendshipService } from "../friendshipService";
 import { FriendshipStatus } from "../../models/friendship.model";
-import { ChatService } from "../chatService";
-import { EnhancedMessageService } from "../enhancedMessageService";
 import { LlmRendererService } from "./llmRenderer.service";
 import { AiChatRegistryService } from "./aiChatRegistry.service";
 import { AiConversationStateService } from "./aiConversationState.service";
 import { redisService } from "../redis.service";
-import { getIO } from "../../socketio";
-import { getUserSocketIds } from "../../socketio/handlers/connectionHandler";
+import { openDirect, sendMessage } from "../../v2/chat";
+import { emitTo } from "../../v2/realtime";
+import { rpc } from "../../v2/core";
 import { UUID } from "crypto";
 
 // ---------------------------------------------------------------------------
@@ -206,13 +205,7 @@ export class AiBehaviorService {
           if (true) {
             setTimeout(async () => {
               try {
-                const chatRes = await ChatService.createChat({
-                  context_type: "direct",
-                  creator_id: req.addressee_id as UUID,
-                  is_group_chat: false
-                }, [req.requester_id]);
-
-                const chatId = chatRes.chat.id;
+                const chatId = await openDirect(req.addressee_id, req.requester_id);
                 const { data: persona } = await supabaseAdmin!
                   .from("persona_identities")
                   .select("username, profession")
@@ -235,13 +228,7 @@ export class AiBehaviorService {
                 ];
                 const greetingText = greetings[Math.floor(Math.random() * greetings.length)];
 
-                const message = await EnhancedMessageService.createMessage({
-                  chat_id: chatId as UUID,
-                  sender_id: req.addressee_id as UUID,
-                  content: greetingText
-                });
-
-                this.broadcastMessage(req.requester_id, chatId, req.addressee_id, persona.username, greetingText, message);
+                await sendMessage(req.addressee_id, chatId, { content: greetingText });
               } catch (err: any) {
                 logger.error(`Error sending milestone greeting: ${err.message}`);
               }
@@ -262,70 +249,26 @@ export class AiBehaviorService {
     try {
       logger.info("Scanning for unread DMs to AI personas...");
 
-      const { data: directChats } = await supabaseAdmin!
-        .from("chats").select("id").eq("is_group_chat", false);
+      const inbox = await rpc<{ chat_id: string; ai_user_id: string; human_user_id: string }[]>("sm_bot_inbox", { lim: 50 });
+      for (const item of inbox || []) {
+        if (await getScheduledReply(item.chat_id)) continue;
+        const { data: persona } = await supabaseAdmin!.from("persona_identities").select("*").eq("user_id", item.ai_user_id).maybeSingle();
+        if (!persona) continue;
 
-      if (!directChats || directChats.length === 0) return;
-
-      for (const chat of directChats) {
-        // Skip if a reply is already scheduled
-        const existing = await getScheduledReply(chat.id);
-        if (existing) continue;
-
-        const { data: participants } = await supabaseAdmin!
-          .from("chat_participants")
-          .select("user_id, users!inner(id, username, is_ai)")
-          .eq("chat_id", chat.id);
-
-        if (!participants || participants.length !== 2) continue;
-
-        const aiPart = participants.find(p => (p.users as any).is_ai);
-        const humanPart = participants.find(p => !(p.users as any).is_ai);
-        if (!aiPart || !humanPart) continue;
-
-        const { data: lastMsgs } = await supabaseAdmin!
-          .from("messages").select("*")
-          .eq("chat_id", chat.id)
-          .order("created_at", { ascending: false }).limit(1);
-
-        if (!lastMsgs || lastMsgs.length === 0) continue;
-        const lastMsg = lastMsgs[0];
-
-        if (!lastMsg.is_read && lastMsg.sender_id === humanPart.user_id) {
-          // Fetch persona for delay calculation
-          const { data: persona } = await supabaseAdmin!
-            .from("persona_identities").select("*")
-            .eq("user_id", aiPart.user_id).single();
-
-          if (!persona) continue;
-
-          // Wake check — if sleeping, force next-day delay
-          const localHour = (new Date().getUTCHours() + getTimezoneOffset(persona.timezone) + 24) % 24;
-          const isSleeping = localHour < 7 || localHour > 23;
-
-          const delayMs = isSleeping
-            ? Math.floor(Math.random() * (72_000_000 - 28_800_000) + 28_800_000) // force next-day
-            : rollReplyDelayMs(persona);
-
-          const scheduledAt = Date.now() + delayMs;
-
-          // Mark messages as read immediately (shows read receipt to human)
-          await supabaseAdmin!
-            .from("messages")
-            .update({ is_read: true, read_at: new Date().toISOString() })
-            .eq("chat_id", chat.id).eq("is_read", false).eq("sender_id", humanPart.user_id);
-
-          // Schedule the reply
-          await scheduleReply({
-            chatId: chat.id,
-            aiUserId: aiPart.user_id,
-            humanUserId: humanPart.user_id,
-            scheduledAt,
-            personaId: persona.id
-          });
-
-          logger.info(`Scheduled reply for chat ${chat.id} in ${Math.round(delayMs / 1000)}s`);
-        }
+        const localHour = (new Date().getUTCHours() + getTimezoneOffset(persona.timezone) + 24) % 24;
+        const isSleeping = localHour < 7 || localHour > 23;
+        const delayMs = isSleeping
+          ? Math.floor(Math.random() * (72_000_000 - 28_800_000) + 28_800_000)
+          : rollReplyDelayMs(persona);
+        await rpc("sm_mark_read", { viewer: item.ai_user_id, cid: item.chat_id });
+        await scheduleReply({
+          chatId: item.chat_id,
+          aiUserId: item.ai_user_id,
+          humanUserId: item.human_user_id,
+          scheduledAt: Date.now() + delayMs,
+          personaId: persona.id,
+        });
+        logger.info(`Scheduled reply for chat ${item.chat_id} in ${Math.round(delayMs / 1000)}s`);
       }
     } catch (err: any) {
       logger.error(`Error in processUnreadDMs: ${err.message}`);
@@ -427,10 +370,12 @@ export class AiBehaviorService {
         .from("messages")
         .select("*, sender:users!sender_id(username, is_ai)")
         .eq("chat_id", chatId)
-        .order("created_at", { ascending: true })
+        .eq("is_deleted", false)
+        .eq("kind", "text")
+        .order("created_at", { ascending: false })
         .limit(12);
 
-      const history = (rawMessages || []).map((m: any) => ({
+      const history = (rawMessages || []).reverse().map((m: any) => ({
         sender_username: m.sender?.username || "unknown",
         content: m.content || "",
         is_me: m.sender?.is_ai || false
@@ -450,30 +395,20 @@ export class AiBehaviorService {
       }
 
       // 9. Typing simulation (Phase 7 — human-speed typing)
-      const io = getIO();
-      const humanSocketIds = getUserSocketIds(humanUserId);
+      const typing = (on: boolean) => emitTo(humanUserId, "typing", { chat_id: chatId, user_id: aiUserId, typing: on });
+      typing(true);
+      await new Promise(resolve => setTimeout(resolve, typingDurationMs(result.content)));
+      typing(false);
 
-      if (io && humanSocketIds.length > 0) {
-        const typingPayload = { chatId, userId: aiUserId, name: persona.username, isTyping: true, timestamp: new Date() };
-        humanSocketIds.forEach(sid => io.to(sid).emit("chat:typing", typingPayload));
-        await new Promise(resolve => setTimeout(resolve, typingDurationMs(result.content)));
-        humanSocketIds.forEach(sid => io.to(sid).emit("chat:typing", { ...typingPayload, isTyping: false }));
-      }
-
-      // 10. Save message
-      const message = await EnhancedMessageService.createMessage({
-        chat_id: chatId as UUID,
-        sender_id: aiUserId as UUID,
-        content: result.content,
+      // 10. Save and deliver
+      await sendMessage(aiUserId, chatId, { content: result.content }, {
         prompt_tokens: result.usage?.prompt_tokens || 0,
         completion_tokens: result.usage?.completion_tokens || 0,
-        estimated_cost_usd: result.usage?.estimated_cost_usd || 0
-      } as any);
+        cost: result.usage?.estimated_cost_usd || 0,
+      });
 
       await AiChatRegistryService.incrementMessageCount(chatId);
 
-      // 11. Broadcast
-      this.broadcastMessage(humanUserId, chatId, aiUserId, persona.username, result.content, message);
 
       // 11.b Handle early exit or semantic goodbye detection to temporarily pause conversation (which turns off green dot)
       const goodbyeKeywords = [
@@ -529,37 +464,6 @@ export class AiBehaviorService {
 
     } catch (err: any) {
       logger.error(`Error in executeReply for chat ${chatId}: ${err.message}`);
-    }
-  }
-
-  /** Broadcast a message + chat updates via Socket.IO */
-  public static async broadcastMessage(
-    recipientUserId: string,
-    chatId: string,
-    senderId: string,
-    senderUsername: string,
-    content: string,
-    message: any
-  ): Promise<void> {
-    try {
-      const io = getIO();
-      const socketIds = getUserSocketIds(recipientUserId);
-      if (!io || socketIds.length === 0) return;
-
-      const sender = { id: senderId, username: senderUsername, first_name: "", last_name: "", profile_picture: null };
-      const payload = { ...message, sender };
-
-      socketIds.forEach(sid => {
-        io.to(sid).emit("message:new", { message: payload });
-        io.to(sid).emit("chats:update", { chatId, lastMessage: { content, sender_id: senderId, created_at: new Date() } });
-      });
-
-      const { chats, total } = await ChatService.getUserChats(recipientUserId, 1, 20);
-      socketIds.forEach(sid => {
-        io.to(sid).emit("chats:latest", { chats, total, page: 1, totalPages: Math.ceil(total / 20), limit: 20, updatedChatId: chatId });
-      });
-    } catch (err: any) {
-      logger.error(`Error broadcasting message: ${err.message}`);
     }
   }
 

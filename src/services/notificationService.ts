@@ -3,50 +3,28 @@ import { supabase, supabaseAdmin } from "../config/supabase";
 import { AppError } from "../middlewares/errorHandler";
 import { asyncHandler } from "../utils/asyncHandler";
 import { Notification, NotificationCreate } from "../models/notification.model";
-import { getIO } from "../socketio";
-import { getUserSocketIds } from "../socketio/handlers/connectionHandler";
+import { notify } from "../v2/notify";
+import { emitTo } from "../v2/realtime";
 
 export class NotificationService {
   /**
    * Create a new notification
    */
   static createNotification = asyncHandler(
-    async (notificationData: NotificationCreate): Promise<Notification> => {
-      const { data, error } = await supabaseAdmin!
-        .from("notifications")
-        .insert({
-          ...notificationData,
-          is_read: false,
-          created_at: new Date(),
-        })
-        .select()
-        .single();
-
-      if (error) {
-        throw new AppError(error.message, 400);
-      }
-
-      // Emit socket notification
-      const io = getIO();
-      const userSocketIds = getUserSocketIds(notificationData.user_id);
-
-      if (userSocketIds.length > 0) {
-        userSocketIds.forEach((socketId) => {
-          io.to(socketId).emit("notification:new", {
-            notification: data,
-            message: notificationData.content,
-          });
-        });
-      }
-
-      return data as Notification;
+    async (notificationData: NotificationCreate): Promise<void> => {
+      await notify({
+        user_id: notificationData.user_id,
+        actor_id: notificationData.actor_id,
+        type: notificationData.reference_type,
+        reference_id: notificationData.reference_id,
+        content: notificationData.content,
+      });
+      if (String(notificationData.reference_type).startsWith("friend_request"))
+        emitTo([notificationData.user_id, notificationData.actor_id], "relation", { user_ids: [notificationData.user_id, notificationData.actor_id] });
     },
     "Failed to create notification",
   );
 
-  /**
-   * Get notifications for a user
-   */
   static getUserNotifications = asyncHandler(
     async (
       userId: string,
@@ -190,8 +168,7 @@ export class NotificationService {
         .eq("user_id", userId)
         .eq("is_read", false);
 
-      console.log(count, "count");
-
+  
       if (error) {
         throw new AppError(error.message, 400);
       }

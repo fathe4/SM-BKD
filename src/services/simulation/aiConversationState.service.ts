@@ -131,12 +131,7 @@ export class AiConversationStateService {
           const socketIds = getUserSocketIds(humanId);
           if (socketIds.length > 0) {
             socketIds.forEach(sid => {
-              io.to(sid).emit("conversation:availability", {
-                chatId,
-                state,
-                until: until ? until.toISOString() : null,
-                reason
-              });
+              io.to(sid).emit("chat", { chat_id: chatId });
             });
           }
         }
