@@ -26,7 +26,7 @@ export class IpLocationService {
         last_active: new Date().toISOString(),
       });
 
-      if (locationData.coordinates) {
+      if (locationData?.coordinates) {
         await UserService.trackUserLocation({
           user_id: userId,
           device_id: device.id,
@@ -91,7 +91,7 @@ export class IpLocationService {
   //       //   }
 
   //       // Store location data directly from client
-  //       if (locationData.coordinates) {
+  //       if (locationData?.coordinates) {
   //         // await UserService.trackUserLocation({
   //         //   user_id: userId,
   //         //   //   device_id: deviceId,

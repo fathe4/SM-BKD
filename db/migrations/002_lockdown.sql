@@ -17,3 +17,6 @@ DO $$ DECLARE t record; BEGIN
 END $$;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM anon, authenticated, PUBLIC;
+
+-- The first version copied every message's text into its chat, where it stayed after the message was deleted. Nothing reads it now.
+DROP TRIGGER IF EXISTS trigger_update_chat_last_message ON messages;
