@@ -102,10 +102,10 @@ r.patch(
 );
 r.delete("/:id", h(async (req) => { await mine("posts", id(req), uid(req)); await q(db.from("posts").update({ is_deleted: true }).eq("id", id(req)).select("id")); }));
 
-async function react(kind: "post" | "comment", target: string, owner: string, userId: string, type: string) {
+async function react(kind: "post" | "comment", target: string, owner: string, userId: string, type: string, postId: string) {
   const had: any = await q(db.from("reactions").select("id").eq("user_id", userId).eq("target_type", kind).eq("target_id", target).maybeSingle());
   const row: any = await q(db.from("reactions").upsert({ user_id: userId, target_type: kind, target_id: target, reaction_type: type }, { onConflict: "user_id,target_type,target_id" }).select("id").single());
-  if (!had) await notify({ user_id: owner, actor_id: userId, type: "reaction", reference_id: row.id, content: `${await nameOf(userId)} reacted to your ${kind}` });
+  if (!had) await notify({ user_id: owner, actor_id: userId, type: "reaction", reference_id: row.id, content: `${await nameOf(userId)} reacted to your ${kind}`, post_id: postId });
   if (!had && kind === "post") domainEvents.emit("POST_INTERACTION", { userId, authorId: owner });
 }
 const unreact = async (kind: string, target: string, userId: string) => {
@@ -113,7 +113,7 @@ const unreact = async (kind: string, target: string, userId: string) => {
   await unnotify("reaction", gone.map((r) => r.id));
 };
 
-r.put("/:id/reaction", limit("react", 120, 60), h(async (req) => { const p = await visible(uid(req), id(req)); await react("post", p.id, p.author.id, uid(req), parse(reaction, req.body).type); }));
+r.put("/:id/reaction", limit("react", 120, 60), h(async (req) => { const p = await visible(uid(req), id(req)); await react("post", p.id, p.author.id, uid(req), parse(reaction, req.body).type, p.id); }));
 r.delete("/:id/reaction", h(async (req) => void (await unreact("post", id(req), uid(req)))));
 r.get(
   "/:id/reactions",
@@ -160,8 +160,8 @@ r.post(
     const row: any = await q(db.from("comments").insert({ post_id: post.id, user_id: uid(req), content: b.content, media: b.media, parent_id: parent ? parent.parent_id || parent.id : null }).select("id").single());
     const name = await nameOf(uid(req));
     const url = `/posts/${post.id}`;
-    if (parent) await notify({ user_id: parent.user_id, actor_id: uid(req), type: "comment", reference_id: row.id, content: `${name} replied to your comment`, url });
-    if (post.author.id !== parent?.user_id) await notify({ user_id: post.author.id, actor_id: uid(req), type: "comment", reference_id: row.id, content: `${name} commented on your post`, url });
+    if (parent) await notify({ user_id: parent.user_id, actor_id: uid(req), type: "comment", reference_id: row.id, content: `${name} replied to your comment`, url, post_id: post.id });
+    if (post.author.id !== parent?.user_id) await notify({ user_id: post.author.id, actor_id: uid(req), type: "comment", reference_id: row.id, content: `${name} commented on your post`, url, post_id: post.id });
     res.status(201);
     return rpc("sm_comment", { viewer: uid(req), cid: row.id });
   }),
@@ -187,7 +187,7 @@ comments.put(
     const c: any = await q(db.from("comments").select("user_id, post_id").eq("id", id(req)).eq("is_deleted", false).maybeSingle());
     if (!c) throw new HttpError(404, "That comment was deleted.");
     await visible(uid(req), c.post_id);
-    await react("comment", id(req), c.user_id, uid(req), "like");
+    await react("comment", id(req), c.user_id, uid(req), "like", c.post_id);
   }),
 );
 comments.delete("/:id/like", h(async (req) => void (await unreact("comment", id(req), uid(req)))));
